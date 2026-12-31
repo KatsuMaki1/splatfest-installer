@@ -9,7 +9,7 @@ Interface en français si la console est en français, en anglais sinon.
 3. Installation de ce qui manque : ContentRedirectionModule, SDCafiine (GitHub wiiu-env), NoHash (GameBanana)
 4. Installation du mod dans `sd:/wiiu/sdcafiine/<title id>/ProtariumSplatfest/`
 
-**Mod provisoire :** « White & Soft Pink Color Lock » d'Accumala. Pour mettre le vrai : `MOD_URL`, `MOD_NAME` et `PART[MOD]` dans `src/core.h` (zip contenant un dossier `content/`).
+**Mod :** [FrostyFest 2 (Splat1._.Fest)](https://gamebanana.com/mods/767580), environ 160 Mo (prévoir 400 Mo libres sur la carte). Pour le changer : `MOD_URL`, `MOD_NAME` et `PART[MOD]` dans `src/core.h` (zip contenant un dossier `content/`).
 
 **État :** testé sur PC et dans Cemu, pas encore sur une vraie Wii U.
 
@@ -22,6 +22,6 @@ Copier `SplatfestInstaller.wuhb` dans `sd:/wiiu/apps/`.
 - Icônes et écrans de démarrage : `python tools/make_art.py`
 
 ## Crédits
-NoHash : vyrval (CC BY-NC-ND 4.0). Mod : Accumala. SDCafiine et ContentRedirectionModule : wiiu-env.
+NoHash : vyrval (CC BY-NC-ND 4.0). Mod : Splat1._.Fest (Th3OctoG1rl) et Protarium Network. SDCafiine et ContentRedirectionModule : wiiu-env.
 Aucun n'est redistribué ici, ils sont téléchargés depuis leur page d'origine.
 Police Splatoon : dépôt de frozenpandaman.

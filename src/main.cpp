@@ -197,28 +197,32 @@ static void install() {
     Uint32 last = 0;
     Progress show = [&](double p) {
         done = p;
-        if (SDL_GetTicks() - last > 50) { last = SDL_GetTicks(); present_(); return keepRunning(); }
+        if (SDL_GetTicks() - last > 200) { last = SDL_GetTicks(); present_(); return keepRunning(); }
         return true;
     };
-    // Everything is downloaded and checked before the first write: a network error changes nothing.
-    vector<Entry> files;
+    // Everything is downloaded, unpacked and checked in a temporary folder first: a failure changes nothing.
+    string tmp = SD + "/wiiu/apps/splatfest-installer/tmp", stage = tmp + "/stage";
+    removeTree(tmp);
+    mkdirs(stage + "/", SD.size() + 1);
+    vector<Staged> files;
     for (step = 1; step < steps && error.empty(); step++) {
         int part = todo[step - 1];
-        stepName = string(L("Téléchargement : ", "Downloading: ")) + PART[part].name; done = 0; present_();
-        Data zip;
-        received = 0;
+        string zip = tmp + "/" + std::to_string(part) + ".zip";
+        stepName = string(L("Téléchargement : ", "Downloading: ")) + PART[part].name; done = 0; received = 0; present_();
         error = download(PART[part].url, CONTENT + "cacert.pem", zip, show);
-        if (error.empty()) error = unpack(part, zip, SD, envName(), region, files);
+        if (error.empty()) {
+            stepName = string(L("Extraction : ", "Extracting: ")) + PART[part].name; done = 0; received = 0; present_();
+            error = unpack(part, zip, stage, SD, envName(), region, files, show);
+            remove(zip.c_str());
+        }
         if (!error.empty()) break;
     }
     if (error.empty()) {
         step = steps;
-        for (const Entry &e : files) {
-            stepName = L("Copie sur la carte SD : ", "Copying to the SD card: ") + string() + e.name.substr(e.name.find_last_of('/') + 1); done = 0; present_();
-            error = save(SD, e, show);
-            if (!error.empty()) break;
-        }
+        stepName = L("Mise en place sur la carte SD", "Moving files into place"); done = 1; present_();
+        error = commit(stage, SD, region, files);
     }
+    removeTree(tmp);
 #ifdef __WIIU__
     OSEnableHomeButtonMenu(TRUE);
 #endif

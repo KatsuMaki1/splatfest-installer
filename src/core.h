@@ -32,8 +32,8 @@ static const Region REGIONS[] = {
     {"Japan",  "0005000010162B00", 0x0005000010162B00ULL},
 };
 
-// Placeholder mod until the real Splatfest one exists: change the URL, name and folder here.
-static const char *MOD_URL = "https://gamebanana.com/dl/1308481", *MOD_NAME = "White & Soft Pink Color Lock",
+// The Splatfest mod (gamebanana.com/mods/767580): change the URL and name here for the next one.
+static const char *MOD_URL = "https://gamebanana.com/dl/1965514", *MOD_NAME = "FrostyFest 2 (Splat1._.Fest)",
                   *MOD_FOLDER = "ProtariumSplatfest";
 
 enum { REDIRECT, SDCAFIINE, NOHASH, MOD, PARTS };
@@ -42,7 +42,7 @@ static const Part PART[PARTS] = {
     {"ContentRedirectionModule", "GitHub wiiu-env", "https://github.com/wiiu-env/ContentRedirectionModule/releases/download/v0.2.9/ContentRedirectionModule_v0_2_9.zip", "contentredirection", "modules", ".wms"},
     {"SDCafiine", "GitHub wiiu-env", "https://github.com/wiiu-env/sdcafiine_plugin/releases/download/v0.1.6/sdcafiine_v0_1_6.zip", "sdcafiine", "plugins", ".wps"},
     {"NoHash", "GameBanana (vyrval)", "https://gamebanana.com/dl/1408060", "nohash", "plugins", ".wps"},
-    {MOD_NAME, "GameBanana (Accumala)", MOD_URL, nullptr, nullptr, nullptr},
+    {MOD_NAME, "GameBanana (Th3OctoG1rl), 160 MB", MOD_URL, nullptr, nullptr, nullptr},
 };
 
 static string lower(string s) { for (char &c : s) c = tolower((unsigned char)c); return s; }
@@ -86,9 +86,19 @@ static vector<string> otherMods(const string &sd, int region) {
     return out;
 }
 
-static string download(const char *url, const string &ca, Data &out, const Progress &progress) {
-    struct Ctx { Data *out; const Progress *progress; } ctx{&out, &progress};
-    out.clear(); received = 0;
+static void mkdirs(const string &path, size_t from) {   // every folder above path
+    for (size_t p = from; (p = path.find('/', p)) != string::npos; p++) mkdir(path.substr(0, p).c_str(), 0777);
+}
+static void removeTree(const string &p) {
+    if (!isDir(p)) { remove(p.c_str()); return; }
+    for (const string &n : list(p)) removeTree(p + "/" + n);
+    rmdir(p.c_str());
+}
+
+// Straight to a file: the mod is far too big to keep in memory.
+static string download(const char *url, const string &ca, const string &path, const Progress &progress) {
+    struct Ctx { FILE *out; bool full; curl_off_t have; const Progress *progress; } ctx{nullptr, false, 0, &progress};
+    received = 0;
     static Data certs;                           // mbedTLS on the Wii U cannot open the file by path, so curl gets the bytes
     if (certs.empty())
         if (FILE *f = fopen(ca.c_str(), "rb")) {
@@ -117,69 +127,119 @@ static string download(const char *url, const string &ca, Data &out, const Progr
     curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(c, CURLOPT_XFERINFODATA, &ctx);
     curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +[](void *u, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) -> int {
-        received = (double)now;
-        return (*((Ctx *)u)->progress)(total > 0 ? (double)now / total : 0) ? 0 : 1;
+        const Ctx &x = *(Ctx *)u;   // curl counts from the resume point
+        received = (double)(x.have + now);
+        return (*x.progress)(total > 0 ? received / (x.have + total) : 0) ? 0 : 1;
     });
     curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
     curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *u) -> size_t {
-        Data &d = *((Ctx *)u)->out;
-        if (d.size() + s * n > 64u << 20) return 0;   // nothing we fetch is near 64 MB
-        d.insert(d.end(), p, p + s * n);
-        return s * n;
+        Ctx &x = *(Ctx *)u;
+        size_t w = fwrite(p, 1, s * n, x.out);
+        x.full = w != s * n;
+        return w;
     });
+    // GameBanana's file servers are slow and drop big transfers: pick up where it stopped, give up after 3 tries that bring nothing.
     CURLcode r = CURLE_OK;
-    for (int attempt = 0; attempt < 3; attempt++) {   // GameBanana's file servers are sometimes slow to answer
-        out.clear(); received = 0;
+    for (int empty = 0; empty < 3;) {
+        if (!(ctx.out = fopen(path.c_str(), ctx.have ? "ab" : "wb"))) { ctx.full = true; r = CURLE_WRITE_ERROR; break; }
+        setvbuf(ctx.out, nullptr, _IOFBF, 1 << 18);
+        curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, ctx.have);
         r = curl_easy_perform(c);
-        if (r == CURLE_OK || r == CURLE_ABORTED_BY_CALLBACK || r == CURLE_PEER_FAILED_VERIFICATION || !progress(0)) break;
+        long size = ftell(ctx.out);
+        if (fclose(ctx.out) != 0) { ctx.full = true; r = CURLE_WRITE_ERROR; }
+        if (ctx.full || r == CURLE_OK || r == CURLE_ABORTED_BY_CALLBACK || r == CURLE_PEER_FAILED_VERIFICATION || !progress(0)) break;
+        if (r == CURLE_RANGE_ERROR) { ctx.have = 0; empty++; continue; }   // server refused to resume: start over
+        curl_off_t got = size > ctx.have ? size : ctx.have;
+        empty = got > ctx.have ? 0 : empty + 1;
+        ctx.have = got;
     }
     curl_easy_cleanup(c);
+    if (ctx.full) return L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
     return r == CURLE_OK ? "" : detail[0] ? detail : curl_easy_strerror(r);
 }
 
-struct Entry { string name; Data data; };
+// A file unpacked in the staging folder, waiting to be moved to its place.
+struct Staged { string from, to; };
 
-// Minimal zip reader (stored + deflate). keep() returns the output path of an entry, or "" to skip it.
-static string unzip(const Data &z, const std::function<string(const string &)> &keep, vector<Entry> &out) {
-    auto u16 = [&](size_t o) { return (uint32_t)(z[o] | z[o + 1] << 8); };
-    auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
-    if (z.size() < 22) return L("archive vide", "empty archive");
-    size_t end = z.size() - 22;
-    while (u32(end) != 0x06054b50) { if (!end || z.size() - end > 66000) return L("ce n'est pas une archive zip", "not a zip archive"); end--; }
-    size_t o = u32(end + 16), found = 0;
-    for (uint32_t i = 0, n = u16(end + 10); i < n; i++) {
-        if (o + 46 > z.size() || u32(o) != 0x02014b50) return L("archive abîmée", "damaged archive");
-        uint32_t method = u16(o + 10), crc = u32(o + 16), csize = u32(o + 20), size = u32(o + 24), nlen = u16(o + 28);
-        size_t local = u32(o + 42), next = o + 46 + nlen + u16(o + 30) + u16(o + 32);
-        if (o + 46 + nlen > z.size()) return L("archive abîmée", "damaged archive");
-        string name((const char *)&z[o + 46], nlen);
-        o = next;
-        if (name.empty() || name.back() == '/') continue;
-        string dest = keep(name);
-        if (dest.empty()) continue;
-        if (dest.find("..") != string::npos || dest[0] == '/' || dest.find('\\') != string::npos) return L("chemin interdit dans l'archive", "forbidden path in the archive");
-        if (local + 30 > z.size()) return L("archive abîmée", "damaged archive");
-        size_t data = local + 30 + u16(local + 26) + u16(local + 28);
-        if (data + csize > z.size() || size > 64u << 20) return L("archive abîmée", "damaged archive");
-        Entry e{dest, Data(size)};
-        if (method == 0 && csize == size) { if (size) memcpy(e.data.data(), &z[data], size); }
-        else if (method == 8) {
+// Minimal zip reader (stored + deflate), file to file. keep() returns the output path of an entry, or "" to skip it.
+static string unzip(const string &zip, const string &stage, const std::function<string(const string &)> &keep, vector<Staged> &out, const Progress &progress) {
+    const char *bad = L("archive abîmée", "damaged archive");
+    FILE *z = fopen(zip.c_str(), "rb");
+    if (!z) return bad;
+    struct Close { FILE *f; ~Close() { fclose(f); } } closer{z};
+    auto read = [&](long o, Data &d) { return fseek(z, o, SEEK_SET) == 0 && fread(d.data(), 1, d.size(), z) == d.size(); };
+    auto u16 = [](const unsigned char *p) { return (uint32_t)(p[0] | p[1] << 8); };
+    auto u32 = [&](const unsigned char *p) { return u16(p) | u16(p + 2) << 16; };
+    if (fseek(z, 0, SEEK_END)) return bad;
+    long length = ftell(z);
+    Data tail(std::min(length, 66000L));
+    if (tail.size() < 22 || !read(length - tail.size(), tail)) return bad;
+    size_t end = tail.size() - 22;
+    while (u32(&tail[end]) != 0x06054b50) { if (!end) return L("ce n'est pas une archive zip", "not a zip archive"); end--; }
+    uint32_t count = u16(&tail[end + 10]), dirSize = u32(&tail[end + 12]), dirAt = u32(&tail[end + 16]);
+    if (dirSize > 8u << 20 || (long)(dirAt + dirSize) > length) return bad;
+    Data dir(dirSize), in(1 << 17), buf(1 << 18);
+    if (!read(dirAt, dir)) return bad;
+    size_t o = 0, found = 0;
+    double total = 0, done = 0;
+    for (int pass = 0; pass < 2; pass++, o = 0)   // first pass: size of what will be written, for the progress bar
+        for (uint32_t i = 0; i < count; i++) {
+            if (o + 46 > dir.size() || u32(&dir[o]) != 0x02014b50) return bad;
+            const unsigned char *h = &dir[o];
+            uint32_t method = u16(h + 10), crc = u32(h + 16), csize = u32(h + 20), size = u32(h + 24), nlen = u16(h + 28), local = u32(h + 42);
+            if (o + 46 + nlen > dir.size()) return bad;
+            string name((const char *)h + 46, nlen);
+            o += 46 + nlen + u16(h + 30) + u16(h + 32);
+            if (name.empty() || name.back() == '/') continue;
+            string dest = keep(name);
+            if (dest.empty()) continue;
+            if (dest.find("..") != string::npos || dest[0] == '/' || dest.find('\\') != string::npos) return L("chemin interdit dans l'archive", "forbidden path in the archive");
+            if (size > 512u << 20) return bad;
+            if (!pass) { total += size; continue; }
+            Data lh(30);
+            if (!read(local, lh) || fseek(z, local + 30 + u16(&lh[26]) + u16(&lh[28]), SEEK_SET)) return bad;
+            string path = stage + "/" + dest;
+            mkdirs(path, stage.size() - 1);
+            FILE *f = fopen(path.c_str(), "wb");
+            if (!f) return L("écriture impossible sur la carte SD", "cannot write to the SD card");
             z_stream s{};
-            if (inflateInit2(&s, -MAX_WBITS) != Z_OK) return L("mémoire insuffisante", "out of memory");
-            s.next_in = (Bytef *)&z[data]; s.avail_in = csize; s.next_out = e.data.data(); s.avail_out = size;
-            int r = inflate(&s, Z_FINISH);
-            inflateEnd(&s);
-            if (r != Z_STREAM_END || s.total_out != size) return L("décompression impossible", "cannot decompress");
-        } else return L("compression zip non gérée", "unsupported zip compression");
-        if (crc32(0, e.data.data(), size) != crc) return L("fichier corrompu (CRC)", "corrupted file (CRC)");
-        out.push_back(std::move(e));
-        found++;
-    }
+            if (method != 0 && (method != 8 || inflateInit2(&s, -MAX_WBITS) != Z_OK)) { fclose(f); return L("compression zip non gérée", "unsupported zip compression"); }
+            uint32_t left = csize, written = 0, sum = crc32(0, nullptr, 0);
+            const char *err = nullptr;
+            int zr = Z_OK;
+            auto put = [&](const unsigned char *p, size_t n) {
+                if (fwrite(p, 1, n, f) != n) return false;
+                sum = crc32(sum, p, n); written += n; done += n;
+                return true;
+            };
+            while (left && !err && zr != Z_STREAM_END) {
+                size_t n = std::min<size_t>(left, in.size());
+                if (fread(in.data(), 1, n, z) != n) { err = bad; break; }
+                left -= n;
+                if (method == 0) { if (!put(in.data(), n)) err = L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)"); }
+                else {
+                    s.next_in = in.data(); s.avail_in = n;
+                    do {
+                        s.next_out = buf.data(); s.avail_out = buf.size();
+                        zr = inflate(&s, Z_NO_FLUSH);
+                        if (zr != Z_OK && zr != Z_STREAM_END && zr != Z_BUF_ERROR) { err = L("décompression impossible", "cannot decompress"); break; }
+                        if (!put(buf.data(), buf.size() - s.avail_out)) { err = L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)"); break; }
+                    } while (!s.avail_out && zr != Z_STREAM_END);
+                }
+                progress(total ? done / total : 0);
+            }
+            if (method == 8) inflateEnd(&s);
+            if (fclose(f) != 0 && !err) err = L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
+            if (!err && (written != size || sum != crc)) err = L("fichier corrompu (CRC)", "corrupted file (CRC)");
+            if (err) return err;
+            out.push_back({path, dest});
+            found++;
+        }
     return found ? "" : L("fichier attendu absent de l'archive", "expected file missing from the archive");
 }
 
-static string unpack(int part, const Data &z, const string &sd, const string &env, int region, vector<Entry> &out) {
-    return unzip(z, [&](const string &name) -> string {
+static string unpack(int part, const string &zip, const string &stage, const string &sd, const string &env, int region, vector<Staged> &out, const Progress &progress) {
+    return unzip(zip, stage, [&](const string &name) -> string {
         if (part == MOD) {   // "<anything>/content/Pack/Static.pack" -> <mod folder>/content/Pack/Static.pack
             size_t p = ("/" + name).find("/content/");
             return p == string::npos ? "" : modDir(sd, region).substr(sd.size() + 1) + "/" + name.substr(p);
@@ -188,23 +248,22 @@ static string unpack(int part, const Data &z, const string &sd, const string &en
         string base = name.substr(name.find_last_of('/') + 1), l = lower(base);
         if (l.size() < 4 || l.compare(l.size() - 4, 4, pt.file)) return "";
         return "wiiu/environments/" + env + "/" + pt.dir + "/" + base;
-    }, out);
+    }, out, progress);
 }
 
-// Writes to a .tmp file first, so a pulled card or a full one never leaves half a plugin behind.
-static string save(const string &sd, const Entry &e, const Progress &progress) {
-    string path = sd + "/" + e.name, tmp = path + ".tmp";
-    for (size_t p = sd.size() + 1; (p = path.find('/', p)) != string::npos; p++) mkdir(path.substr(0, p).c_str(), 0777);
-    FILE *f = fopen(tmp.c_str(), "wb");
-    if (!f) return L("écriture impossible sur la carte SD", "cannot write to the SD card");
-    bool ok = true;
-    for (size_t o = 0; ok && o < e.data.size(); o += 1 << 18) {
-        size_t n = std::min<size_t>(1 << 18, e.data.size() - o);
-        ok = fwrite(&e.data[o], 1, n, f) == n;
-        progress((double)(o + n) / e.data.size());
+// Everything is unpacked and checked by now: only renames are left. The old version of the mod goes away as a whole.
+static string commit(const string &stage, const string &sd, int region, const vector<Staged> &files) {
+    const char *err = L("écriture impossible sur la carte SD", "cannot write to the SD card");
+    string mod = modDir(sd, region), rel = mod.substr(sd.size() + 1);
+    for (const Staged &f : files) {
+        if (f.to.compare(0, rel.size() + 1, rel + "/") == 0) continue;
+        string path = sd + "/" + f.to;
+        mkdirs(path, sd.size() + 1);
+        remove(path.c_str());
+        if (rename(f.from.c_str(), path.c_str())) return err;
     }
-    ok = fclose(f) == 0 && ok;
-    if (ok) { remove(path.c_str()); ok = rename(tmp.c_str(), path.c_str()) == 0; }
-    if (!ok) remove(tmp.c_str());
-    return ok ? "" : L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
+    if (!isDir(stage + "/" + rel)) return "";
+    mkdirs(mod, sd.size() + 1);
+    removeTree(mod);
+    return rename((stage + "/" + rel).c_str(), mod.c_str()) ? err : "";
 }
