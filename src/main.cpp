@@ -8,6 +8,7 @@
 #include <coreinit/launch.h>
 #include <coreinit/systeminfo.h>
 #include <coreinit/mcp.h>
+#include <coreinit/userconfig.h>
 #include <nn/ac.h>
 #include <sysapp/launch.h>
 #include <vpad/input.h>
@@ -100,76 +101,76 @@ static void draw() {
     splat(1190, 70, 110, PINK); splat(1085, 30, 46, LIME); splat(30, 640, 60, {70, 45, 110, 255});
 
     if (screen == HOME) {
-        header("Prépare ta console pour le Splatfest !", "L'appli installe le mod et les plugins qu'il lui faut sur ta carte SD.");
+        header(L("Prépare ta console pour le Splatfest !", "Get your console ready for the Splatfest!"), L("L'appli installe le mod et les plugins qu'il lui faut sur ta carte SD.", "This app installs the mod and the plugins it needs on your SD card."));
         box({56, 230, 1168, 270}, PANEL);
-        text("Ce qui va être installé", 90, 248, 28, LIME);
-        const char *info[][2] = {{"Le mod du Splatfest", MOD_NAME}, {"Le plugin NoHash", "nécessaire pour que le jeu accepte le mod"},
-                                 {"Le plugin SDCafiine", "seulement s'il manque : il charge le mod"}};
+        text(L("Ce qui va être installé", "What will be installed"), 90, 248, 28, LIME);
+        const char *info[][2] = {{L("Le mod du Splatfest", "The Splatfest mod"), MOD_NAME}, {L("Le plugin NoHash", "The NoHash plugin"), L("nécessaire pour que le jeu accepte le mod", "needed for the game to accept the mod")},
+                                 {L("Le plugin SDCafiine", "The SDCafiine plugin"), L("seulement s'il manque : il charge le mod", "only if missing: it loads the mod")}};
         for (int i = 0; i < 3; i++) { disc(102, 320 + i * 56, 9, PINK); text(info[i][0], 126, 303 + i * 56, 28, WHITE); text(info[i][1], 540, 308 + i * 56, 22, GREY); }
         if (envs.empty()) {
-            text("Aucun environnement Aroma trouvé sur la carte SD.", 640, 545, 30, ORANGE, 1);
-            text("Installe Aroma (aroma.foryour.cafe), puis relance l'appli.", 640, 590, 22, GREY, 1);
-            footer("", "Quitter");
+            text(L("Aucun environnement Aroma trouvé sur la carte SD.", "No Aroma environment found on the SD card."), 640, 545, 30, ORANGE, 1);
+            text(L("Installe Aroma (aroma.foryour.cafe), puis relance l'appli.", "Install Aroma (aroma.foryour.cafe), then start the app again."), 640, 590, 22, GREY, 1);
+            footer("", L("Quitter", "Quit"));
         } else {
-            button({390, 540, 500, 84}, "Commencer", "", true);
-            footer("Commencer", "Quitter");
+            button({390, 540, 500, 84}, L("Commencer", "Start"), "", true);
+            footer(L("Commencer", "Start"), L("Quitter", "Quit"));
         }
     } else if (screen == ENVS) {
-        header("Quel environnement Aroma ?", "Choisis celui avec lequel tu lances ta console. Dossier : sd:/wiiu/environments/");
+        header(L("Quel environnement Aroma ?", "Which Aroma environment?"), L("Choisis celui avec lequel tu lances ta console. Dossier : sd:/wiiu/environments/", "Pick the one your console boots with. Folder: sd:/wiiu/environments/"));
         int first = std::max(0, std::min(row - 2, (int)envs.size() - 4));
         for (int i = 0; i < first; i++) buttons.push_back({0, 0, 0, 0});
         for (int i = first; i < (int)envs.size() && i < first + 4; i++) {
             bool s = present(SD, envs[i], SDCAFIINE), n = present(SD, envs[i], NOHASH);
-            button({56, 216 + (i - first) * 106, 1168, 92}, envs[i], string("SDCafiine : ") + (s ? "présent" : "absent") + "     NoHash : " + (n ? "présent" : "absent"), i == row);
+            button({56, 216 + (i - first) * 106, 1168, 92}, envs[i], string(L("SDCafiine : ", "SDCafiine: ")) + (s ? L("présent", "found") : L("absent", "missing")) + L("     NoHash : ", "     NoHash: ") + (n ? L("présent", "found") : L("absent", "missing")), i == row);
         }
-        footer("Choisir", "Retour");
+        footer(L("Choisir", "Choose"), L("Retour", "Back"));
     } else if (screen == REGION) {
-        header("Quelle version de Splatoon ?", "En cas de doute, prends celle marquée « jeu détecté ».");
+        header(L("Quelle version de Splatoon ?", "Which version of Splatoon?"), L("En cas de doute, prends celle marquée « jeu détecté ».", "Not sure? Take the one marked “game detected”."));
         for (int i = 0; i < 3; i++) {
-            string tag = modInstalled(SD, i) ? "mod déjà installé" : have[i] ? "jeu détecté" : "";
-            button({56, 216 + i * 120, 1168, 100}, REGIONS[i].name, string("Titre ") + REGIONS[i].title, i == row, tag);
+            string tag = modInstalled(SD, i) ? L("mod déjà installé", "mod already installed") : have[i] ? L("jeu détecté", "game detected") : "";
+            button({56, 216 + i * 120, 1168, 100}, i == 2 ? L("Japon", "Japan") : REGIONS[i].name, string(L("Titre ", "Title ")) + REGIONS[i].title, i == row, tag);
         }
-        footer("Choisir", "Retour");
+        footer(L("Choisir", "Choose"), L("Retour", "Back"));
     } else if (screen == CONFIRM) {
-        header("On installe ?", "Environnement : " + envName() + "     Version : " + REGIONS[region].name);
+        header(L("On installe ?", "Ready to install?"), L("Environnement : ", "Environment: ") + envName() + L("     Version : ", "     Version: ") + (region == 2 ? L("Japon", "Japan") : REGIONS[region].name));
         for (int i = 0; i < PARTS; i++) {
             int y = 214 + i * 82;
             bool there = i != MOD && present(SD, envName(), i), again = i == MOD && modInstalled(SD, region);
             box({56, y, 1168, 70}, PANEL);
             text(PART[i].name, 86, y + 6, 28, WHITE);
             text(i == MOD ? "sd:/wiiu/sdcafiine/" + string(REGIONS[region].title) + "/" + MOD_FOLDER : "sd:/wiiu/environments/" + envName() + "/" + PART[i].dir, 86, y + 42, 18, GREY);
-            text(there ? "déjà présent" : again ? "sera réinstallé" : "à télécharger", 1194, y + 10, 24, there ? LIME : PINK, 2);
+            text(there ? L("déjà présent", "already there") : again ? L("sera réinstallé", "will be reinstalled") : L("à télécharger", "to download"), 1194, y + 10, 24, there ? LIME : PINK, 2);
             text(PART[i].source, 1194, y + 42, 18, GREY, 2);
         }
         vector<string> other = otherMods(SD, region);
-        if (!other.empty()) text("Attention : d'autres mods SDCafiine sont présents pour ce jeu (" + other[0] + (other.size() > 1 ? "…" : "") + "), ils peuvent gêner.", 56, 544, 21, ORANGE);
-        button({390, 576, 500, 70}, "Installer", "", true);
-        footer("Installer", "Retour");
+        if (!other.empty()) text(L("Attention : d'autres mods SDCafiine sont présents pour ce jeu (", "Warning: other SDCafiine mods exist for this game (") + other[0] + (other.size() > 1 ? "…" : "") + L("), ils peuvent gêner.", "), they may conflict."), 56, 544, 21, ORANGE);
+        button({390, 576, 500, 70}, L("Installer", "Install"), "", true);
+        footer(L("Installer", "Install"), L("Retour", "Back"));
     } else if (screen == WORKING) {
-        header("Installation en cours…", "N'éteins pas la console et ne retire pas la carte SD.");
+        header(L("Installation en cours…", "Installing…"), L("N'éteins pas la console et ne retire pas la carte SD.", "Do not turn off the console or remove the SD card."));
         splat(640, 330, 62 + (int)(5 * std::sin(frame * 0.08)), LIME);
         text(std::to_string(step) + " / " + std::to_string(steps), 640, 318, 34, DARK, 1);
         text(stepName, 640, 445, 30, WHITE, 1);
         box({140, 510, 1000, 44}, PANEL, 22);
         int w = 1000 * done; if (w >= 44) box({140, 510, w, 44}, PINK, 22);
         char amount[48] = "";
-        if (received > 0 && stepName[0] == 'T') snprintf(amount, sizeof amount, "   (%.1f Mo)", received / 1048576);
-        text(std::to_string((int)(done * 100)) + " %" + amount, 640, 572, 26, GREY, 1);
+        if (received > 0 && step < steps) snprintf(amount, sizeof amount, L("   (%.1f Mo)", "   (%.1f MB)"), received / 1048576);
+        text(std::to_string((int)(done * 100)) + L(" %", "%") + amount, 640, 572, 26, GREY, 1);
     } else if (screen == DONE) {
-        header("C'est prêt !", "Environnement : " + envName() + "     Version : " + REGIONS[region].name);
+        header(L("C'est prêt !", "All set!"), L("Environnement : ", "Environment: ") + envName() + L("     Version : ", "     Version: ") + (region == 2 ? L("Japon", "Japan") : REGIONS[region].name));
         box({56, 220, 1168, 300}, PANEL);
         for (int i = 0; i < (int)report.size(); i++) { disc(96, 258 + i * 44, 9, LIME); text(report[i], 120, 241 + i * 44, 24, WHITE); }
-        text("Redémarre la console, puis lance Splatoon : SDCafiine charge le mod tout seul.", 90, 462, 24, LIME);
-        button({390, 552, 500, 80}, "Redémarrer la console", "", true);
-        footer("Redémarrer", "Quitter");
+        text(L("Redémarre la console, puis lance Splatoon : SDCafiine charge le mod tout seul.", "Restart the console, then start Splatoon: SDCafiine loads the mod by itself."), 90, 462, 24, LIME);
+        button({390, 552, 500, 80}, L("Redémarrer la console", "Restart the console"), "", true);
+        footer(L("Redémarrer", "Restart"), L("Quitter", "Quit"));
     } else {
-        header("L'installation a échoué", "Rien n'a été laissé à moitié écrit. Tu peux réessayer.");
+        header(L("L'installation a échoué", "Installation failed"), L("Rien n'a été laissé à moitié écrit. Tu peux réessayer.", "Nothing was left half written. You can try again."));
         box({56, 230, 1168, 200}, PANEL);
         text(stepName, 90, 260, 30, ORANGE);
         text(error, 90, 320, 26, WHITE);
-        text("Vérifie la connexion Internet, l'heure de la console et la place sur la carte SD.", 90, 375, 22, GREY);
-        button({390, 500, 500, 84}, "Réessayer", "", true);
-        footer("Réessayer", "Retour");
+        text(L("Vérifie la connexion Internet, l'heure de la console et la place sur la carte SD.", "Check the Internet connection, the console clock and the free space on the SD card."), 90, 375, 22, GREY);
+        button({390, 500, 500, 84}, L("Réessayer", "Try again"), "", true);
+        footer(L("Réessayer", "Try again"), L("Retour", "Back"));
     }
 }
 
@@ -188,7 +189,7 @@ static void install() {
     screen = WORKING; report.clear(); error.clear();
     vector<int> todo;
     for (int i = 0; i < PARTS; i++) if (i == MOD || !present(SD, envName(), i)) todo.push_back(i);
-        else report.push_back(string(PART[i].name) + " : déjà présent, rien à faire");
+        else report.push_back(string(PART[i].name) + L(" : déjà présent, rien à faire", ": already there, nothing to do"));
     steps = todo.size() + 1;
 #ifdef __WIIU__
     OSEnableHomeButtonMenu(FALSE);
@@ -203,7 +204,7 @@ static void install() {
     vector<Entry> files;
     for (step = 1; step < steps && error.empty(); step++) {
         int part = todo[step - 1];
-        stepName = string("Téléchargement : ") + PART[part].name; done = 0; present_();
+        stepName = string(L("Téléchargement : ", "Downloading: ")) + PART[part].name; done = 0; present_();
         Data zip;
         received = 0;
         error = download(PART[part].url, CONTENT + "cacert.pem", zip, show);
@@ -213,7 +214,7 @@ static void install() {
     if (error.empty()) {
         step = steps;
         for (const Entry &e : files) {
-            stepName = "Copie sur la carte SD : " + e.name.substr(e.name.find_last_of('/') + 1); done = 0; present_();
+            stepName = L("Copie sur la carte SD : ", "Copying to the SD card: ") + string() + e.name.substr(e.name.find_last_of('/') + 1); done = 0; present_();
             error = save(SD, e, show);
             if (!error.empty()) break;
         }
@@ -222,7 +223,7 @@ static void install() {
     OSEnableHomeButtonMenu(TRUE);
 #endif
     if (!error.empty()) { screen = FAILED; return; }
-    for (int i : todo) report.push_back(string(PART[i].name) + " : installé");
+    for (int i : todo) report.push_back(string(PART[i].name) + L(" : installé", ": installed"));
     screen = DONE;
 }
 
@@ -261,6 +262,20 @@ static bool tap(int x, int y) {
     return true;
 }
 
+static void findLanguage() {
+#ifdef __WIIU__
+    UCHandle uc = UCOpen();
+    if (uc < 0) return;
+    static uint32_t lang;
+    alignas(0x40) static UCSysConfig cfg;
+    strcpy(cfg.name, "cafe.language"); cfg.access = 0x777; cfg.dataType = UC_DATATYPE_UNSIGNED_INT; cfg.dataSize = sizeof lang; cfg.data = &lang;
+    french = UCReadSysConfig(uc, 1, &cfg) == 0 && lang == 2;   // 2 = French
+    UCClose(uc);
+#else
+    french = !getenv("SPL_EN");
+#endif
+}
+
 static void findGames() {
 #ifdef __WIIU__
     int mcp = MCP_Open();
@@ -286,7 +301,7 @@ int main(int argc, char **argv) {
     SDL_Init(SDL_INIT_VIDEO); TTF_Init(); curl_global_init(CURL_GLOBAL_DEFAULT);
     SDL_Window *w = SDL_CreateWindow("Splatfest Installer", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1280, 720, argc > 1 ? SDL_WINDOW_HIDDEN : SDL_WINDOW_SHOWN);
     R = SDL_CreateRenderer(w, -1, argc > 1 ? SDL_RENDERER_SOFTWARE : SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
-    envs = environments(SD); findGames();
+    envs = environments(SD); findLanguage(); findGames();
 
 #ifndef __WIIU__
     if (argc > 1) {   // test mode: "u d a b" presses keys, "x.bmp" saves the screen, "=N" jumps to screen N
@@ -297,7 +312,7 @@ int main(int argc, char **argv) {
                 SDL_Surface *f = SDL_CreateRGBSurfaceWithFormat(0, 1280, 720, 32, SDL_PIXELFORMAT_ARGB8888);
                 SDL_RenderReadPixels(R, nullptr, f->format->format, f->pixels, f->pitch);
                 SDL_SaveBMP(f, s.c_str()); SDL_FreeSurface(f);
-            } else if (s == "working") { screen = WORKING; step = 3; steps = 4; done = 0.62; stepName = "Téléchargement : NoHash"; }
+            } else if (s == "working") { screen = WORKING; step = 3; steps = 4; done = 0.62; stepName = L("Téléchargement : NoHash", "Downloading: NoHash"); }
             else press(s == "u" ? UP : s == "d" ? DOWN : s == "a" ? A : B);
         }
         printf("screen=%d step=%s error=%s\n", screen, stepName.c_str(), error.c_str());
@@ -342,7 +357,7 @@ int main(int argc, char **argv) {
         if (frame % 180 == 179 && screen != DONE && screen != FAILED) trig = A;
         if (shown != screen) {
             shown = screen;
-            if (FILE *f = fopen((SD + "/selftest.txt").c_str(), "a")) { fprintf(f, "screen=%d env=%s step=%s error=%s\n", screen, envName().c_str(), stepName.c_str(), error.c_str()); fclose(f); }
+            if (FILE *f = fopen((SD + "/selftest.txt").c_str(), "a")) { fprintf(f, "screen=%d french=%d env=%s step=%s error=%s\n", screen, french, envName().c_str(), stepName.c_str(), error.c_str()); fclose(f); }
         }
 #endif
         if (trig) { next = SDL_GetTicks() + 350; run = press(trig) && run; }

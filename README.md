@@ -2,6 +2,8 @@
 
 Homebrew Aroma qui prépare la console pour le Splatfest : il installe le mod et les plugins nécessaires sur la carte SD.
 
+Interface en français si la console est en français, en anglais sinon.
+
 1. Choix de l'environnement Aroma (automatique s'il n'y en a qu'un)
 2. Choix de la version de Splatoon : Europe, USA ou Japon
 3. Installation de ce qui manque : ContentRedirectionModule, SDCafiine (GitHub wiiu-env), NoHash (GameBanana)

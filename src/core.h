@@ -22,11 +22,14 @@ using Data = vector<unsigned char>;
 using Progress = std::function<bool(double)>;   // 0..1, return false to abort
 static double received;                          // bytes of the current download
 
+static bool french = true;                       // follows the console language, English for every other one
+static const char *L(const char *fr, const char *en) { return french ? fr : en; }
+
 struct Region { const char *name, *title; unsigned long long id; };
 static const Region REGIONS[] = {
     {"Europe", "0005000010176A00", 0x0005000010176A00ULL},
     {"USA",    "0005000010176900", 0x0005000010176900ULL},
-    {"Japon",  "0005000010162B00", 0x0005000010162B00ULL},
+    {"Japan",  "0005000010162B00", 0x0005000010162B00ULL},
 };
 
 // Placeholder mod until the real Splatfest one exists: change the URL, name and folder here.
@@ -93,10 +96,10 @@ static string download(const char *url, const string &ca, Data &out, const Progr
             while ((n = fread(buf, 1, sizeof buf, f)) > 0) certs.insert(certs.end(), buf, buf + n);
             fclose(f);
         }
-    if (certs.empty()) return "certificats introuvables dans l'appli";
+    if (certs.empty()) return L("certificats introuvables dans l'appli", "certificates missing from the app");
     curl_blob blob{certs.data(), certs.size(), CURL_BLOB_NOCOPY};
     CURL *c = curl_easy_init();
-    if (!c) return "curl indisponible";
+    if (!c) return L("curl indisponible", "curl unavailable");
     curl_easy_setopt(c, CURLOPT_URL, url);
     curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
     curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
@@ -140,39 +143,39 @@ struct Entry { string name; Data data; };
 static string unzip(const Data &z, const std::function<string(const string &)> &keep, vector<Entry> &out) {
     auto u16 = [&](size_t o) { return (uint32_t)(z[o] | z[o + 1] << 8); };
     auto u32 = [&](size_t o) { return u16(o) | u16(o + 2) << 16; };
-    if (z.size() < 22) return "archive vide";
+    if (z.size() < 22) return L("archive vide", "empty archive");
     size_t end = z.size() - 22;
-    while (u32(end) != 0x06054b50) { if (!end || z.size() - end > 66000) return "ce n'est pas une archive zip"; end--; }
+    while (u32(end) != 0x06054b50) { if (!end || z.size() - end > 66000) return L("ce n'est pas une archive zip", "not a zip archive"); end--; }
     size_t o = u32(end + 16), found = 0;
     for (uint32_t i = 0, n = u16(end + 10); i < n; i++) {
-        if (o + 46 > z.size() || u32(o) != 0x02014b50) return "archive abîmée";
+        if (o + 46 > z.size() || u32(o) != 0x02014b50) return L("archive abîmée", "damaged archive");
         uint32_t method = u16(o + 10), crc = u32(o + 16), csize = u32(o + 20), size = u32(o + 24), nlen = u16(o + 28);
         size_t local = u32(o + 42), next = o + 46 + nlen + u16(o + 30) + u16(o + 32);
-        if (o + 46 + nlen > z.size()) return "archive abîmée";
+        if (o + 46 + nlen > z.size()) return L("archive abîmée", "damaged archive");
         string name((const char *)&z[o + 46], nlen);
         o = next;
         if (name.empty() || name.back() == '/') continue;
         string dest = keep(name);
         if (dest.empty()) continue;
-        if (dest.find("..") != string::npos || dest[0] == '/' || dest.find('\\') != string::npos) return "chemin interdit dans l'archive";
-        if (local + 30 > z.size()) return "archive abîmée";
+        if (dest.find("..") != string::npos || dest[0] == '/' || dest.find('\\') != string::npos) return L("chemin interdit dans l'archive", "forbidden path in the archive");
+        if (local + 30 > z.size()) return L("archive abîmée", "damaged archive");
         size_t data = local + 30 + u16(local + 26) + u16(local + 28);
-        if (data + csize > z.size() || size > 64u << 20) return "archive abîmée";
+        if (data + csize > z.size() || size > 64u << 20) return L("archive abîmée", "damaged archive");
         Entry e{dest, Data(size)};
         if (method == 0 && csize == size) { if (size) memcpy(e.data.data(), &z[data], size); }
         else if (method == 8) {
             z_stream s{};
-            if (inflateInit2(&s, -MAX_WBITS) != Z_OK) return "mémoire insuffisante";
+            if (inflateInit2(&s, -MAX_WBITS) != Z_OK) return L("mémoire insuffisante", "out of memory");
             s.next_in = (Bytef *)&z[data]; s.avail_in = csize; s.next_out = e.data.data(); s.avail_out = size;
             int r = inflate(&s, Z_FINISH);
             inflateEnd(&s);
-            if (r != Z_STREAM_END || s.total_out != size) return "décompression impossible";
-        } else return "compression zip non gérée";
-        if (crc32(0, e.data.data(), size) != crc) return "fichier corrompu (CRC)";
+            if (r != Z_STREAM_END || s.total_out != size) return L("décompression impossible", "cannot decompress");
+        } else return L("compression zip non gérée", "unsupported zip compression");
+        if (crc32(0, e.data.data(), size) != crc) return L("fichier corrompu (CRC)", "corrupted file (CRC)");
         out.push_back(std::move(e));
         found++;
     }
-    return found ? "" : "fichier attendu absent de l'archive";
+    return found ? "" : L("fichier attendu absent de l'archive", "expected file missing from the archive");
 }
 
 static string unpack(int part, const Data &z, const string &sd, const string &env, int region, vector<Entry> &out) {
@@ -193,7 +196,7 @@ static string save(const string &sd, const Entry &e, const Progress &progress) {
     string path = sd + "/" + e.name, tmp = path + ".tmp";
     for (size_t p = sd.size() + 1; (p = path.find('/', p)) != string::npos; p++) mkdir(path.substr(0, p).c_str(), 0777);
     FILE *f = fopen(tmp.c_str(), "wb");
-    if (!f) return "écriture impossible sur la carte SD";
+    if (!f) return L("écriture impossible sur la carte SD", "cannot write to the SD card");
     bool ok = true;
     for (size_t o = 0; ok && o < e.data.size(); o += 1 << 18) {
         size_t n = std::min<size_t>(1 << 18, e.data.size() - o);
@@ -203,5 +206,5 @@ static string save(const string &sd, const Entry &e, const Progress &progress) {
     ok = fclose(f) == 0 && ok;
     if (ok) { remove(path.c_str()); ok = rename(tmp.c_str(), path.c_str()) == 0; }
     if (!ok) remove(tmp.c_str());
-    return ok ? "" : "écriture impossible (carte SD pleine ?)";
+    return ok ? "" : L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
 }
