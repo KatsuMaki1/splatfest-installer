@@ -2,6 +2,10 @@
 #pragma once
 #include <curl/curl.h>
 #include <zlib.h>
+#ifdef __WIIU__
+#include <sys/socket.h>
+#endif
+#include <cstdlib>
 #include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -95,9 +99,21 @@ static void removeTree(const string &p) {
     rmdir(p.c_str());
 }
 
-// Straight to a file: the mod is far too big to keep in memory.
+// GameBanana gives each connection ~100 KB/s: fetch pieces over several connections at once and write them in order.
+static const curl_off_t PIECE = 2 << 20;
+static const int LINES = 8, SLOTS = 16;           // connections, and pieces held in memory (32 MB)
+struct Piece { curl_off_t from = 0; size_t size = 0; Data data; CURL *c = nullptr; int empty = 0; size_t before = 0; };
+
+#ifdef __WIIU__
+static int bigWindow(void *, curl_socket_t s, curlsocktype) {   // bigger TCP window; ignored if the system refuses
+    int on = 1, size = 1 << 17;
+    setsockopt(s, SOL_SOCKET, SO_WINSCALE, &on, sizeof on);
+    setsockopt(s, SOL_SOCKET, SO_TCPSACK, &on, sizeof on);
+    setsockopt(s, SOL_SOCKET, SO_RCVBUF, &size, sizeof size);
+    return CURL_SOCKOPT_OK;
+}
+#endif
 static string download(const char *url, const string &ca, const string &path, const Progress &progress) {
-    struct Ctx { FILE *out; bool full; curl_off_t have; const Progress *progress; } ctx{nullptr, false, 0, &progress};
     received = 0;
     static Data certs;                           // mbedTLS on the Wii U cannot open the file by path, so curl gets the bytes
     if (certs.empty())
@@ -108,54 +124,123 @@ static string download(const char *url, const string &ca, const string &path, co
         }
     if (certs.empty()) return L("certificats introuvables dans l'appli", "certificates missing from the app");
     curl_blob blob{certs.data(), certs.size(), CURL_BLOB_NOCOPY};
-    CURL *c = curl_easy_init();
-    if (!c) return L("curl indisponible", "curl unavailable");
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
-    curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
-    curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
-    curl_easy_setopt(c, CURLOPT_CAINFO, nullptr);       // drop the path built into libcurl, it does not exist on the console
-    curl_easy_setopt(c, CURLOPT_CAPATH, nullptr);
     char detail[CURL_ERROR_SIZE] = "";
-    curl_easy_setopt(c, CURLOPT_ERRORBUFFER, detail);
-    curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob);   // plugins are code: the certificate is always checked
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "SplatfestInstaller/1.0");
-    curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 100L);
-    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
-    curl_easy_setopt(c, CURLOPT_NOPROGRESS, 0L);
-    curl_easy_setopt(c, CURLOPT_XFERINFODATA, &ctx);
-    curl_easy_setopt(c, CURLOPT_XFERINFOFUNCTION, +[](void *u, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) -> int {
-        const Ctx &x = *(Ctx *)u;   // curl counts from the resume point
-        received = (double)(x.have + now);
-        return (*x.progress)(total > 0 ? received / (x.have + total) : 0) ? 0 : 1;
+    auto make = [&](const char *u) {
+        CURL *c = curl_easy_init();
+        if (!c) return c;
+        curl_easy_setopt(c, CURLOPT_URL, u);
+        curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "https");
+        curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "https");
+        curl_easy_setopt(c, CURLOPT_CAINFO, nullptr);       // drop the path built into libcurl, it does not exist on the console
+        curl_easy_setopt(c, CURLOPT_CAPATH, nullptr);
+        curl_easy_setopt(c, CURLOPT_ERRORBUFFER, detail);
+        curl_easy_setopt(c, CURLOPT_CAINFO_BLOB, &blob);   // plugins are code: the certificate is always checked
+        curl_easy_setopt(c, CURLOPT_USERAGENT, "SplatfestInstaller/1.0");
+        curl_easy_setopt(c, CURLOPT_FAILONERROR, 1L);
+        curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 20L);
+        curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 100L);
+        curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, 30L);
+        curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 1L << 17);
+#ifdef __WIIU__
+        curl_easy_setopt(c, CURLOPT_SOCKOPTFUNCTION, bigWindow);
+#endif
+        return c;
+    };
+
+    // One byte first: gives the size and the file server behind the redirect.
+    curl_off_t total = 0;
+    string real;
+    CURL *probe = make(url);
+    if (!probe) return L("curl indisponible", "curl unavailable");
+    curl_easy_setopt(probe, CURLOPT_RANGE, "0-0");
+    curl_easy_setopt(probe, CURLOPT_HEADERDATA, &total);
+    curl_easy_setopt(probe, CURLOPT_HEADERFUNCTION, +[](char *p, size_t s, size_t n, void *u) -> size_t {
+        string h = lower(string(p, s * n));
+        size_t slash = h.find('/');
+        if (h.compare(0, 14, "content-range:") == 0 && slash != string::npos) *(curl_off_t *)u = atoll(h.c_str() + slash + 1);
+        return s * n;
     });
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, &ctx);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, +[](char *p, size_t s, size_t n, void *u) -> size_t {
-        Ctx &x = *(Ctx *)u;
-        size_t w = fwrite(p, 1, s * n, x.out);
-        x.full = w != s * n;
-        return w;
-    });
-    // GameBanana's file servers are slow and drop big transfers: pick up where it stopped, give up after 3 tries that bring nothing.
-    CURLcode r = CURLE_OK;
-    for (int empty = 0; empty < 3;) {
-        if (!(ctx.out = fopen(path.c_str(), ctx.have ? "ab" : "wb"))) { ctx.full = true; r = CURLE_WRITE_ERROR; break; }
-        setvbuf(ctx.out, nullptr, _IOFBF, 1 << 18);
-        curl_easy_setopt(c, CURLOPT_RESUME_FROM_LARGE, ctx.have);
-        r = curl_easy_perform(c);
-        long size = ftell(ctx.out);
-        if (fclose(ctx.out) != 0) { ctx.full = true; r = CURLE_WRITE_ERROR; }
-        if (ctx.full || r == CURLE_OK || r == CURLE_ABORTED_BY_CALLBACK || r == CURLE_PEER_FAILED_VERIFICATION || !progress(0)) break;
-        if (r == CURLE_RANGE_ERROR) { ctx.have = 0; empty++; continue; }   // server refused to resume: start over
-        curl_off_t got = size > ctx.have ? size : ctx.have;
-        empty = got > ctx.have ? 0 : empty + 1;
-        ctx.have = got;
+    curl_easy_setopt(probe, CURLOPT_WRITEFUNCTION, +[](char *, size_t s, size_t n, void *) -> size_t { return s * n; });
+    CURLcode r = curl_easy_perform(probe);
+    char *effective = nullptr;
+    curl_easy_getinfo(probe, CURLINFO_EFFECTIVE_URL, &effective);
+    if (effective) real = effective;
+    curl_easy_cleanup(probe);
+    if (r != CURLE_OK) return detail[0] ? detail : curl_easy_strerror(r);
+    if (total <= 0) return L("le serveur ne donne pas la taille", "the server does not give the size");
+
+    FILE *out = fopen(path.c_str(), "wb");
+    if (!out) return L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
+    setvbuf(out, nullptr, _IOFBF, 1 << 18);
+
+    CURLM *multi = curl_multi_init();
+    vector<Piece> slot(SLOTS);
+    curl_off_t next = 0, written = 0;
+    int head = 0, count = 0, running = 0;
+    bool full = false;
+    string error;
+    auto start = [&](Piece &p) {                  // (re)request what the piece still misses
+        string range = std::to_string((long long)(p.from + p.data.size())) + "-" + std::to_string((long long)(p.from + p.size - 1));
+        p.before = p.data.size();
+        curl_easy_setopt(p.c, CURLOPT_RANGE, range.c_str());
+        curl_multi_add_handle(multi, p.c);
+        running++;
+    };
+    while (error.empty() && written < total) {
+        while (running < LINES && count < SLOTS && next < total) {
+            Piece &p = slot[(head + count) % SLOTS];
+            p.from = next; p.size = (size_t)std::min(PIECE, total - next); p.empty = 0;
+            p.data.clear(); p.data.reserve(p.size);
+            if (!p.c) {
+                if (!(p.c = make(real.c_str()))) { error = L("curl indisponible", "curl unavailable"); break; }
+                curl_easy_setopt(p.c, CURLOPT_PRIVATE, &p);
+                curl_easy_setopt(p.c, CURLOPT_WRITEDATA, &p);
+                curl_easy_setopt(p.c, CURLOPT_WRITEFUNCTION, +[](char *d, size_t s, size_t n, void *u) -> size_t {
+                    Piece &x = *(Piece *)u;
+                    long code = 0;
+                    curl_easy_getinfo(x.c, CURLINFO_RESPONSE_CODE, &code);
+                    if (code != 206 || x.data.size() + s * n > x.size) return 0;   // the server ignored the range
+                    x.data.insert(x.data.end(), d, d + s * n);
+                    received += s * n;
+                    return s * n;
+                });
+            }
+            start(p);
+            next += p.size; count++;
+        }
+        int still, fds = 0, msgs;
+        curl_multi_perform(multi, &still);
+        while (CURLMsg *m = curl_multi_info_read(multi, &msgs)) {
+            if (m->msg != CURLMSG_DONE) continue;
+            CURL *c = m->easy_handle;
+            CURLcode res = m->data.result;
+            Piece *p = nullptr;
+            curl_easy_getinfo(c, CURLINFO_PRIVATE, &p);
+            curl_multi_remove_handle(multi, c);
+            running--;
+            if (p->data.size() == p->size) continue;
+            // Dropped before the end: ask for the rest, give up after 3 tries that bring nothing.
+            p->empty = p->data.size() > p->before ? 0 : p->empty + 1;
+            if (p->empty < 3 && res != CURLE_PEER_FAILED_VERIFICATION) start(*p);
+            else error = detail[0] ? detail : curl_easy_strerror(res);
+        }
+        while (count && slot[head].data.size() == slot[head].size) {
+            if (fwrite(slot[head].data.data(), 1, slot[head].size, out) != slot[head].size) { full = true; break; }
+            written += slot[head].size;
+            head = (head + 1) % SLOTS; count--;
+        }
+        if (full || !progress(received / total)) break;
+        curl_multi_wait(multi, nullptr, 0, 100, &fds);
+        if (!fds) usleep(10000);
     }
-    curl_easy_cleanup(c);
-    if (ctx.full) return L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
-    return r == CURLE_OK ? "" : detail[0] ? detail : curl_easy_strerror(r);
+    for (Piece &p : slot)
+        if (p.c) { curl_multi_remove_handle(multi, p.c); curl_easy_cleanup(p.c); }
+    curl_multi_cleanup(multi);
+    if (fclose(out) != 0) full = true;
+    if (full) return L("écriture impossible (carte SD pleine ?)", "cannot write (SD card full?)");
+    if (error.empty() && written < total) return L("téléchargement interrompu", "download interrupted");
+    return error;
 }
 
 // A file unpacked in the staging folder, waiting to be moved to its place.
